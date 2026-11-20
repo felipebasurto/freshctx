@@ -19,7 +19,7 @@ const fixtures = {
   "a.rs": "fn top() -> i32 { 1 }\n",
 };
 
-test("Tree-sitter assets load and resolve all supported languages", async () => {
+test("TREE-1: Tree-sitter assets load and resolve all supported languages", async () => {
   assert.deepEqual(await verifyTreeSitterAssets(), ["python", "javascript", "typescript", "tsx", "go", "rust"]);
   for (const [sourcePath, text] of Object.entries(fixtures)) {
     const parsed = await parseUnits({ path: sourcePath, text });
@@ -28,12 +28,12 @@ test("Tree-sitter assets load and resolve all supported languages", async () => 
   }
 });
 
-test("Tree-sitter reports unsupported and broken files without inventing a symbol", async () => {
+test("TREE-2: unsupported and broken files do not invent a symbol", async () => {
   assert.equal((await parseUnits({ path: "a.txt", text: "hello" })).status, "unsupported");
   assert.equal((await parseUnits({ path: "a.py", text: "def broken(\n" })).status, "broken");
 });
 
-test("nested functions keep unique qualified selectors", async () => {
+test("TREE-3: nested functions keep unique qualified selectors", async () => {
   const text = "def outer():\n    def inner():\n        return 1\n    return inner\n";
   const parsed = await parseUnits({ path: "a.py", text });
   assert.deepEqual(parsed.units.map((unit) => unit.selector).sort(), [
@@ -42,13 +42,13 @@ test("nested functions keep unique qualified selectors", async () => {
   ]);
 });
 
-test("ambiguous duplicate selectors are not eligible as a symbol", async () => {
+test("TREE-3: ambiguous duplicate selectors are not eligible as a symbol", async () => {
   const text = "def duplicate():\n    return 1\n\ndef duplicate():\n    return 2\n";
   const parsed = await parseUnits({ path: "a.py", text });
   assert.equal(parsed.units.length, 0);
 });
 
-test("partial ranges resolve one enclosing symbol with UTF-8 byte offsets", async () => {
+test("TREE-4: partial ranges resolve one enclosing symbol with UTF-8 byte offsets", async () => {
   const text = "# é\ndef top():\n    return 1\n";
   const startByte = Buffer.byteLength("# é\n", "utf8");
   const endByte = Buffer.byteLength(text, "utf8") - 1;
@@ -57,7 +57,7 @@ test("partial ranges resolve one enclosing symbol with UTF-8 byte offsets", asyn
   assert.equal(resolved?.startByte, startByte);
 });
 
-test("shared UTF-16 to UTF-8 offsets stay aligned for BOM, emoji, and many declarations", async () => {
+test("TREE-4: UTF-16 to UTF-8 offsets stay aligned for BOM, emoji, and many declarations", async () => {
   const text = `\uFEFF# 🙂\n${Array.from({ length: 48 }, (_, index) => `def f${index}():\n    return ${index}\n`).join("\n")}`;
   const parsed = await parseUnits({ path: "a.py", text });
   assert.equal(parsed.status, "ok");

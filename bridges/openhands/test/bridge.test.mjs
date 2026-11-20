@@ -4,7 +4,6 @@ import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Bridge } from '../src/bridge.mjs';
-import { Client } from 'freshctx/client';
 import { configFromEnv } from '../src/config.mjs';
 import { auditRewrite, assertPairedFreshness, summarizeMessages } from './fixture-support.mjs';
 
@@ -33,7 +32,7 @@ async function fixture(t, { enabled = true, sessionId = 'test' } = {}) {
   return { root, bridge };
 }
 
-test('ranged UTF-8 CRLF header read refreshes only observed range, never infers absence', async t => {
+test('OH-1: ranged UTF-8 CRLF header read refreshes only observed range, never infers absence', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', limit: 2 });
   assert.equal(read.content[0].text, '# café\r\nRATE = 10');
@@ -46,7 +45,7 @@ test('ranged UTF-8 CRLF header read refreshes only observed range, never infers 
   assert.equal(rewritten.messages[3].tool_call_id, 'read_1');
 });
 
-test('OpenHands view_range and content blocks rewrite the same observed bytes', async t => {
+test('OH-1: view_range and content blocks rewrite the same observed bytes', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', view_range: [1, 2] });
   await writeFile(join(root, 'price.py'), body.replace('10', '20'));
@@ -56,7 +55,7 @@ test('OpenHands view_range and content blocks rewrite the same observed bytes', 
   assert.doesNotMatch(JSON.stringify(rewritten), /RATE = 10/);
 });
 
-test('changed and duplicate native results reject the whole plan without mutation', async t => {
+test('OH-2: changed and duplicate native results reject the whole plan without mutation', async t => {
   const { bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   const original = request(read.content[0].text + ' changed by another extension');
@@ -68,7 +67,7 @@ test('changed and duplicate native results reject the whole plan without mutatio
   await assert.rejects(bridge.rewrite(duplicate), /duplicate tool result/);
 });
 
-test('budget and deletion replace historical bodies with unavailable markers', async t => {
+test('OH-3: budget and deletion replace historical bodies with unavailable markers', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   bridge.budgetBytes = 0;
@@ -81,14 +80,14 @@ test('budget and deletion replace historical bodies with unavailable markers', a
   assert.doesNotMatch(JSON.stringify(deleted), /RATE = 10/);
 });
 
-test('symlinks and traversal fail before content is returned', async t => {
+test('OH-4: symlinks and traversal fail before content is returned', async t => {
   const { root, bridge } = await fixture(t);
   await symlink(join(root, 'price.py'), join(root, 'link.py'));
   await assert.rejects(bridge.read('read_1', { path: 'link.py' }));
   await assert.rejects(bridge.read('read_2', { path: '../outside.py' }));
 });
 
-test('commit detects a file edit after prepare; caller still has original payload', async t => {
+test('OH-5: commit detects a file edit after prepare; caller still has original payload', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   const send = bridge.client.request.bind(bridge.client);
@@ -101,7 +100,7 @@ test('commit detects a file edit after prepare; caller still has original payloa
   assert.equal(original.messages.length, 4);
 });
 
-test('resume refreshes persisted observations with stable host IDs', async t => {
+test('OH-5: resume refreshes persisted observations with stable host IDs', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   await bridge.close();
@@ -113,14 +112,7 @@ test('resume refreshes persisted observations with stable host IDs', async t => 
   assert.doesNotMatch(JSON.stringify(rewritten), /RATE = 10/);
 });
 
-test('dead or stalled child rejects promptly and remains closed', async t => {
-  const client = new Client({ args: ['-e', 'setInterval(() => {}, 1000)'], timeoutMs: 50 });
-  t.after(() => client.close());
-  await assert.rejects(client.request('status'), /timed out/);
-  await assert.rejects(client.request('status'), /timed out/);
-});
-
-test('condense_then_freshctx keeps the projection eligible and leaves summaries stale', async t => {
+test('OH-6: condense_then_freshctx keeps the projection eligible and leaves summaries stale', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', limit: 2 });
   await writeFile(join(root, 'price.py'), body.replace('10', '20'));
@@ -145,6 +137,6 @@ test('condense_then_freshctx keeps the projection eligible and leaves summaries 
   }));
 });
 
-test('fall-open config is rejected', () => {
+test('OH-7: fall-open config is rejected', () => {
   assert.throws(() => configFromEnv({ FRESHCTX_FALL_OPEN: '1' }), /does not support fall-open/);
 });

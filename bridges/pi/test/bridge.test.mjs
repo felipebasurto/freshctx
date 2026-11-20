@@ -22,7 +22,7 @@ async function fixture(t) {
   await bridge.ready;
   return { root, bridge };
 }
-test('ranged UTF-8 CRLF header read refreshes only observed range, never infers absence', async t => {
+test('PI-1: ranged UTF-8 CRLF header read refreshes only observed range, never infers absence', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', limit: 2 });
   assert.equal(read.content[0].text, '# café\r\nRATE = 10');
@@ -35,7 +35,7 @@ test('ranged UTF-8 CRLF header read refreshes only observed range, never infers 
   assert.equal(original.messages[1].content, read.content[0].text);
   assert.equal(rewritten.messages[1].tool_call_id, 'read_1');
 });
-test('later read reaches unread symbols; no whole-file workaround', async t => {
+test('PI-2: later read reaches unread symbols; no whole-file workaround', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', offset: 4, limit: 2 });
   await writeFile(join(root, 'price.py'), body.replace('return RATE', 'return RATE * 2'));
@@ -43,14 +43,14 @@ test('later read reaches unread symbols; no whole-file workaround', async t => {
   assert.match(JSON.stringify(rewritten), /return RATE \* 2/);
   assert.doesNotMatch(JSON.stringify(rewritten), /RATE = 10/);
 });
-test('a blank-line-only read never becomes an implicit whole-file read', async t => {
+test('PI-2: a blank-line-only read never becomes an implicit whole-file read', async t => {
   const { bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', offset: 3, limit: 1 });
   assert.equal(read.content[0].text, '\r\n');
   const rewritten = await bridge.rewrite(request(read.content[0].text));
   assert.doesNotMatch(JSON.stringify(rewritten), /RATE = 10|def total/);
 });
-test('changed and duplicate native results reject the whole plan without mutation', async t => {
+test('PI-3: changed and duplicate native results reject the whole plan without mutation', async t => {
   const { bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   const original = request(read.content[0].text + ' changed by another extension');
@@ -61,7 +61,7 @@ test('changed and duplicate native results reject the whole plan without mutatio
   duplicate.messages.push(duplicate.messages[1]);
   await assert.rejects(bridge.rewrite(duplicate), /duplicate tool result/);
 });
-test('an unknown successful read blocks rewriting, while other tool results survive', async t => {
+test('PI-3: an unknown successful read blocks rewriting, while other tool results survive', async t => {
   const { bridge } = await fixture(t);
   const original = request('RATE = 10');
   await assert.rejects(bridge.rewrite(original), /no observation for a native read/);
@@ -72,7 +72,7 @@ test('an unknown successful read blocks rewriting, while other tool results surv
   const failed = request('file not found');
   assert.deepEqual(await bridge.rewrite(failed, { failedReadIds: ['read_1'] }), failed);
 });
-test('budget and deletion replace historical bodies with unavailable markers', async t => {
+test('PI-4: budget and deletion replace historical bodies with unavailable markers', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   bridge.budgetBytes = 0;
@@ -84,13 +84,13 @@ test('budget and deletion replace historical bodies with unavailable markers', a
   const deleted = await bridge.rewrite(request(read.content[0].text));
   assert.doesNotMatch(JSON.stringify(deleted), /RATE = 10/);
 });
-test('symlinks and traversal fail before content is returned', async t => {
+test('PI-5: symlinks and traversal fail before content is returned', async t => {
   const { root, bridge } = await fixture(t);
   await symlink(join(root, 'price.py'), join(root, 'link.py'));
   await assert.rejects(bridge.read('read_1', { path: 'link.py' }));
   await assert.rejects(bridge.read('read_2', { path: '../outside.py' }));
 });
-test('commit detects a file edit after prepare; caller still has original payload', async t => {
+test('PI-6: commit detects a file edit after prepare; caller still has original payload', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   const send = bridge.client.request.bind(bridge.client);
@@ -102,7 +102,7 @@ test('commit detects a file edit after prepare; caller still has original payloa
   await assert.rejects(bridge.rewrite(original), { code: 'stale_plan' });
   assert.equal(original.messages.length, 3);
 });
-test('resume refreshes persisted observations with stable host IDs', async t => {
+test('PI-7: resume refreshes persisted observations with stable host IDs', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py' });
   await bridge.close();
@@ -113,14 +113,14 @@ test('resume refreshes persisted observations with stable host IDs', async t => 
   assert.match(JSON.stringify(rewritten), /RATE = 20/);
   assert.doesNotMatch(JSON.stringify(rewritten), /RATE = 10/);
 });
-test('dead or stalled child rejects promptly and remains closed', async t => {
+test('PROTO-8: a stalled child rejects promptly and remains closed', async t => {
   const client = new Client({ args: ['-e', 'setInterval(() => {}, 1000)'], timeoutMs: 50 });
   t.after(() => client.close());
   await assert.rejects(client.request('status'), /timed out/);
   await assert.rejects(client.request('status'), /timed out/);
 });
 
-test('moved-symbol and tax-base projection headers are not Pi line offsets', async t => {
+test('PI-8: moved-symbol and tax-base projection headers are not Pi line offsets', async t => {
   const { root, bridge } = await fixture(t);
   const symbol = 'def tax_base(amount):\n    return amount * 2\n#\n';
   assert.equal(Buffer.byteLength(symbol, 'utf8'), 46);
@@ -142,7 +142,7 @@ test('moved-symbol and tax-base projection headers are not Pi line offsets', asy
   assert.match(rewritten.messages[1].content, /^\[[0-9a-f]{24}\]$/u);
 });
 
-test('resume follows a moved symbol; compacted results stay inactive until read again', async t => {
+test('PI-7: resume follows a moved symbol; compacted results stay inactive until read again', async t => {
   const { root, bridge } = await fixture(t);
   const read = await bridge.read('read_1', { path: 'price.py', offset: 4, limit: 2 });
   await bridge.close();

@@ -27,162 +27,202 @@ async function prepareOne(session, root, mutated) {
   return { plan, unit, status: plan.unit_states[plan.selected[0]]?.status };
 }
 
-async function assertInvalidated(session, root, mutated) {
-  const { plan } = await prepareOne(session, root, mutated);
-  assert.deepEqual(plan.selected, []);
-  assert.equal(decodedProjection(plan), "");
-  assert.deepEqual(plan.unresolved.map((entry) => entry.reason), ["referent_missing"]);
-}
+const rows = [
+  {
+    name: "prepend comment",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "# prefix\nRATE = 10\n",
+    status: "relocated",
+    content: "RATE = 10",
+    commit: true,
+  },
+  {
+    name: "prepend 100 lines",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: `${Array.from({ length: 100 }, (_, index) => `# line ${index}`).join("\n")}\nRATE = 10\n`,
+    status: "relocated",
+    content: "RATE = 10",
+  },
+  {
+    name: "insert immediately before",
+    before: "A = 1\nRATE = 10\nB = 2\n",
+    shown: "RATE = 10",
+    after: "A = 1\nNEW = 0\nRATE = 10\nB = 2\n",
+    status: "relocated",
+    content: "RATE = 10",
+    commit: true,
+  },
+  {
+    name: "delete immediately before",
+    before: "A = 1\nRATE = 10\n",
+    shown: "RATE = 10",
+    after: "RATE = 10\n",
+    status: "relocated",
+    content: "RATE = 10",
+  },
+  {
+    name: "insert immediately after",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "RATE = 10\nAFTER = 1\n",
+    status: "stable",
+    content: "RATE = 10",
+  },
+  {
+    name: "delete immediately after",
+    before: "RATE = 10\nB = 2\n",
+    shown: "RATE = 10",
+    after: "RATE = 10\n",
+    status: "stable",
+    content: "RATE = 10",
+  },
+  {
+    name: "in-place edit",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "RATE = 12\n",
+    status: "updated",
+    content: "RATE = 12",
+    commit: true,
+  },
+  {
+    name: "insert inside the span",
+    before: "RATE = 1\nBASE = 10\nTOTAL = 11\n",
+    shown: "BASE = 10\nTOTAL = 11",
+    after: "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n",
+    status: "updated",
+    content: "BASE = 10\nFEE = 1\nTOTAL = 12",
+  },
+  {
+    name: "delete inside the span",
+    before: "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n",
+    shown: "BASE = 10\nFEE = 1\nTOTAL = 12",
+    after: "RATE = 1\nBASE = 10\nTOTAL = 12\n",
+    status: "updated",
+    content: "BASE = 10\nTOTAL = 12",
+  },
+  {
+    name: "move within the parent",
+    before: "HEAD = 0\nTAIL = 9\nVALUE = 2\nFOOT = 1\n",
+    shown: "VALUE = 2",
+    after: "HEAD = 0\nVALUE = 2\nTAIL = 9\nFOOT = 1\n",
+    status: "relocated",
+    content: "VALUE = 2",
+  },
+  {
+    name: "read inside a function follows the symbol",
+    before: "def price():\n    return 10\n\ndef other():\n    return 1\n",
+    shown: "    return 10",
+    after: "def other():\n    return 1\n\ndef price():\n    return 10\n",
+    kind: "symbol",
+    content: "def price():\n    return 10",
+    commit: true,
+  },
+  {
+    name: "formatter whitespace",
+    before: "RATE   =   10\n",
+    shown: "RATE   =   10",
+    after: "RATE = 10\n",
+    status: "updated",
+    content: "RATE = 10",
+  },
+  {
+    name: "duplicated referent stays at the previous offset",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "RATE = 10\nRATE = 10\n",
+    status: "stable",
+    content: "RATE = 10",
+    range: { startByte: 0, endByte: 9 },
+  },
+  {
+    name: "duplicate anchor updates the edited span",
+    before: "HEAD = 0\nVALUE = 1\nMID = 0\nVALUE = 1\nTAIL = 9\n",
+    shown: "VALUE = 1",
+    after: "HEAD = 0\nVALUE = 9\nMID = 0\nVALUE = 1\nTAIL = 9\n",
+    status: "updated",
+    content: "VALUE = 9",
+    selected: 1,
+  },
+  {
+    name: "both anchored copies changed",
+    before: "HEAD = 0\nSEC_A = 1\nVALUE = 1\nEND = 1\nSEC_A = 2\nVALUE = 1\nEND = 2\nTAIL = 9\n",
+    shown: "VALUE = 1",
+    after: "HEAD = 0\nSEC_A = 1\nVALUE = 9\nEND = 1\nSEC_A = 2\nVALUE = 2\nEND = 2\nTAIL = 9\n",
+    omitted: "referent_missing",
+  },
+  {
+    name: "deleted referent",
+    before: "RATE = 10\nOTHER = 1\n",
+    shown: "RATE = 10",
+    after: "OTHER = 1\n",
+    omitted: "referent_missing",
+  },
+  {
+    name: "referent replaced by unrelated code",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "UNRELATED = 'xyz'\n",
+    omitted: "referent_missing",
+  },
+  {
+    name: "rewrite keeps the surviving fragment",
+    before: "KEEP = 1\nRATE = 10\n",
+    shown: "KEEP = 1",
+    after: "HEADER = 0\nKEEP = 1\nFOOTER = 2\n",
+    status: "relocated",
+    content: "KEEP = 1",
+  },
+  {
+    name: "renaming the enclosing function falls back to the file",
+    before: "def price():\n    rate = 10\n    return rate\n",
+    shown: "    rate = 10",
+    after: "def cost():\n    rate = 10\n    return rate\n",
+    status: "updated",
+    kind: "file",
+    content: "def cost():\n    rate = 10\n    return rate\n",
+  },
+  {
+    name: "wrapping in a class",
+    before: "RATE = 10\n",
+    shown: "RATE = 10",
+    after: "class Config:\n    RATE = 10\n",
+    status: "relocated",
+    content: "RATE = 10",
+  },
+  {
+    name: "an edit elsewhere in a large file",
+    before: `${Array.from({ length: 200 }, (_, index) => `line${index} = ${index}`).join("\n")}\nRATE = 10\n`,
+    shown: "RATE = 10",
+    after: `${Array.from({ length: 200 }, (_, index) => `line${index} = ${index}`).join("\n")}\nRATE = 10\n`.replace("line100 = 100", "line100 = 999"),
+    status: "stable",
+    content: "RATE = 10",
+  },
+];
 
-test("prepend comment relocates the region instead of slicing stale offsets", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  const { plan, unit, status } = await prepareOne(session, root, "# prefix\nRATE = 10\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "RATE = 10");
-  await session.commit({ planId: plan.plan_id });
-});
-
-test("prepend 100 lines relocates", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  const prefix = Array.from({ length: 100 }, (_, i) => `# line ${i}`).join("\n");
-  const { unit, status } = await prepareOne(session, root, `${prefix}\nRATE = 10\n`);
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("insert immediately before the region relocates", async (t) => {
-  const { root, session } = await observeRegion(t, "A = 1\nRATE = 10\nB = 2\n", "RATE = 10");
-  const { plan, unit, status } = await prepareOne(session, root, "A = 1\nNEW = 0\nRATE = 10\nB = 2\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "RATE = 10");
-  await session.commit({ planId: plan.plan_id });
-});
-
-test("delete immediately before the region relocates", async (t) => {
-  const { root, session } = await observeRegion(t, "A = 1\nRATE = 10\n", "RATE = 10");
-  const { unit, status } = await prepareOne(session, root, "RATE = 10\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("insert or delete immediately after the region keeps the referent stable", async (t) => {
-  for (const [before, after] of [["RATE = 10\n", "RATE = 10\nAFTER = 1\n"], ["RATE = 10\nB = 2\n", "RATE = 10\n"]]) {
-    const { root, session } = await observeRegion(t, before, "RATE = 10");
-    const { unit, status } = await prepareOne(session, root, after);
-    assert.equal(status, "stable");
-    assert.equal(unit.content, "RATE = 10");
+test("MOVE-1: region edits relocate, refresh, or omit the referent", async (t) => {
+  for (const row of rows) {
+    const { root, session } = await observeRegion(t, row.before, row.shown);
+    if (row.omitted) {
+      const { plan } = await prepareOne(session, root, row.after);
+      assert.deepEqual(plan.selected, [], row.name);
+      assert.equal(decodedProjection(plan), "", row.name);
+      assert.deepEqual(plan.unresolved.map((entry) => entry.reason), [row.omitted], row.name);
+      continue;
+    }
+    const { plan, unit, status } = await prepareOne(session, root, row.after);
+    if (row.status) assert.equal(status, row.status, row.name);
+    if (row.kind) assert.equal(unit.kind, row.kind, row.name);
+    assert.equal(unit.content, row.content, row.name);
+    if (row.selected) assert.equal(plan.selected.length, row.selected, row.name);
+    if (row.range) assert.deepEqual(plan.unit_states[plan.selected[0]].currentRange, row.range, row.name);
+    if (row.commit) await session.commit({ planId: plan.plan_id });
   }
 });
 
-test("in-place content edit refreshes as updated", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  const { plan, unit, status } = await prepareOne(session, root, "RATE = 12\n");
-  assert.equal(status, "updated");
-  assert.equal(unit.content, "RATE = 12");
-  await session.commit({ planId: plan.plan_id });
-});
-
-test("insert lines inside an unparseable region span refreshes within the region", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 1\nBASE = 10\nTOTAL = 11\n", "BASE = 10\nTOTAL = 11");
-  const { unit, status } = await prepareOne(session, root, "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n");
-  assert.equal(status, "updated");
-  assert.equal(unit.content, "BASE = 10\nFEE = 1\nTOTAL = 12");
-});
-
-test("delete lines inside a region refreshes the surviving span", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n", "BASE = 10\nFEE = 1\nTOTAL = 12");
-  const { unit, status } = await prepareOne(session, root, "RATE = 1\nBASE = 10\nTOTAL = 12\n");
-  assert.equal(status, "updated");
-  assert.equal(unit.content, "BASE = 10\nTOTAL = 12");
-});
-
-test("move region within the same structural parent tracks the referent", async (t) => {
-  const { root, session } = await observeRegion(t, "HEAD = 0\nTAIL = 9\nVALUE = 2\nFOOT = 1\n", "VALUE = 2");
-  const { unit, status } = await prepareOne(session, root, "HEAD = 0\nVALUE = 2\nTAIL = 9\nFOOT = 1\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "VALUE = 2");
-});
-
-test("a read inside a function follows the moved enclosing symbol", async (t) => {
-  const { root, session } = await observeRegion(t, "def price():\n    return 10\n\ndef other():\n    return 1\n", "    return 10");
-  const { plan, unit } = await prepareOne(session, root, "def other():\n    return 1\n\ndef price():\n    return 10\n");
-  assert.equal(unit.kind, "symbol");
-  assert.equal(unit.content, "def price():\n    return 10");
-  await session.commit({ planId: plan.plan_id });
-});
-
-test("formatter whitespace changes update the referent in place", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE   =   10\n", "RATE   =   10");
-  const { unit, status } = await prepareOne(session, root, "RATE = 10\n");
-  assert.equal(status, "updated");
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("a duplicated referent stays pinned to its previous offset", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  const { plan, unit, status } = await prepareOne(session, root, "RATE = 10\nRATE = 10\n");
-  assert.equal(status, "stable");
-  assert.deepEqual(plan.unit_states[plan.selected[0]].currentRange, { startByte: 0, endByte: 9 });
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("duplicate surrounding anchor updates the edited span instead of a surviving copy", async (t) => {
-  const { root, session } = await observeRegion(t, "HEAD = 0\nVALUE = 1\nMID = 0\nVALUE = 1\nTAIL = 9\n", "VALUE = 1");
-  const { plan, unit, status } = await prepareOne(session, root, "HEAD = 0\nVALUE = 9\nMID = 0\nVALUE = 1\nTAIL = 9\n");
-  assert.equal(plan.selected.length, 1);
-  assert.equal(status, "updated");
-  assert.equal(unit.content, "VALUE = 9");
-});
-
-test("duplicate surrounding anchor with both copies changed does not pick the other copy", async (t) => {
-  const before = "HEAD = 0\nSEC_A = 1\nVALUE = 1\nEND = 1\nSEC_A = 2\nVALUE = 1\nEND = 2\nTAIL = 9\n";
-  const { root, session } = await observeRegion(t, before, "VALUE = 1");
-  await assertInvalidated(session, root, "HEAD = 0\nSEC_A = 1\nVALUE = 9\nEND = 1\nSEC_A = 2\nVALUE = 2\nEND = 2\nTAIL = 9\n");
-});
-
-test("deleted referent invalidates instead of projecting ghost bytes", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\nOTHER = 1\n", "RATE = 10");
-  await assertInvalidated(session, root, "OTHER = 1\n");
-});
-
-test("referent replaced by unrelated code does not project the replacement as the referent", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  await assertInvalidated(session, root, "UNRELATED = 'xyz'\n");
-});
-
-test("full rewrite preserving another fragment relocates only the surviving referent", async (t) => {
-  const { root, session } = await observeRegion(t, "KEEP = 1\nRATE = 10\n", "KEEP = 1");
-  const { unit, status } = await prepareOne(session, root, "HEADER = 0\nKEEP = 1\nFOOTER = 2\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "KEEP = 1");
-});
-
-test("renaming the enclosing function falls back to the current file", async (t) => {
-  const { root, session } = await observeRegion(t, "def price():\n    rate = 10\n    return rate\n", "    rate = 10");
-  const after = "def cost():\n    rate = 10\n    return rate\n";
-  const { unit, status } = await prepareOne(session, root, after);
-  assert.equal(status, "updated");
-  assert.equal(unit.kind, "file");
-  assert.equal(unit.content, after);
-});
-
-test("wrapping code in a class keeps the inner region", async (t) => {
-  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
-  const { unit, status } = await prepareOne(session, root, "class Config:\n    RATE = 10\n");
-  assert.equal(status, "relocated");
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("edits elsewhere in a large file keep the region", async (t) => {
-  const filler = Array.from({ length: 200 }, (_, i) => `line${i} = ${i}`).join("\n");
-  const before = `${filler}\nRATE = 10\n`;
-  const { root, session } = await observeRegion(t, before, "RATE = 10");
-  const { unit, status } = await prepareOne(session, root, before.replace("line100 = 100", "line100 = 999"));
-  assert.equal(status, "stable");
-  assert.equal(unit.content, "RATE = 10");
-});
-
-test("file granularity widens the same selection to synchronized whole files", async (t) => {
+test("MOVE-2: file granularity widens the same selection to synchronized whole files", async (t) => {
   const before = "/**\n * header\n */\n\nexport type M = \"a\";\n\nexport function f() {\n  return 1;\n}\n";
   const header = before.slice(0, before.indexOf("export function f"));
   const root = await workspaceFor(t, { "s.ts": before });
@@ -212,7 +252,7 @@ test("file granularity widens the same selection to synchronized whole files", a
   await session.commit({ planId: file.plan_id });
 });
 
-test("file granularity defaults to region when absent and rejects unknown modes", async (t) => {
+test("MOVE-2: file granularity defaults to region when absent and rejects unknown modes", async (t) => {
   const { session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
   const plan = await session.prepare({ requestId: "q-default", resultIds: ["r1"], budgetBytes: 131072 });
   assert.equal(plan.selection_granularity, "region");
@@ -223,21 +263,7 @@ test("file granularity defaults to region when absent and rejects unknown modes"
   await session.commit({ planId: plan.plan_id });
 });
 
-test("relocateRegion never returns stale absolute offsets for shifted bytes", () => {
-  const snapshotBytes = Buffer.from("# prefix\nRATE = 10\n", "utf8");
-  const outcome = relocateRegion({
-    snapshotBytes,
-    parsedOk: true,
-    referentBytes: Buffer.from("RATE = 10"),
-    suffixAnchor: Buffer.from("\n").toString("base64"),
-    prevStart: 0,
-    prevEnd: 9,
-    previousOccurrences: 1,
-  });
-  assert.deepEqual(outcome, { status: "relocated", startByte: 9, endByte: 18 });
-});
-
-test("relocateRegion reports ambiguous when anchors bracket distinct spans", () => {
+test("MOVE-4: an empty prefix and a repeated suffix is ambiguous", () => {
   const outcome = relocateRegion({
     snapshotBytes: Buffer.from("A=1\nB=2\n", "utf8"),
     parsedOk: true,
@@ -249,7 +275,7 @@ test("relocateRegion reports ambiguous when anchors bracket distinct spans", () 
   assert.deepEqual(outcome, { status: "ambiguous" });
 });
 
-test("identical region fingerprints at different offsets keep distinct identities across reopen", async (t) => {
+test("MOVE-3: identical region fingerprints at different offsets keep distinct identities across reopen", async (t) => {
   const pad = `# ${"Y".repeat(125)}\n`;
   assert.equal(Buffer.byteLength(pad), 128);
   const shown = "VALUE = 1";

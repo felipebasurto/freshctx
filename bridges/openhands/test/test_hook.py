@@ -27,7 +27,7 @@ def request(text):
 
 
 class HookTests(unittest.TestCase):
-    def test_with_versus_without_and_no_fall_open(self):
+    def test_OH_8_with_versus_without(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "price.py")
             path.write_text(SOURCE, encoding="utf-8")
@@ -56,7 +56,7 @@ class HookTests(unittest.TestCase):
             finally:
                 disabled.close()
 
-    def test_altered_result_does_not_dispatch_original(self):
+    def test_OH_9_altered_result_does_not_dispatch_original(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root, "price.py").write_text(SOURCE, encoding="utf-8")
             observed = "\n".join(SOURCE.splitlines()[:2])
@@ -79,11 +79,11 @@ class HookTests(unittest.TestCase):
             finally:
                 bridge.close()
 
-    def test_fall_open_rejected(self):
+    def test_OH_7_fall_open_rejected(self):
         with self.assertRaises(RuntimeError):
             config_from_env({"FRESHCTX_FALL_OPEN": "1"})
 
-    def test_deadlines_cover_stalled_reads_and_writes_and_poison_the_client(self):
+    def test_OH_9_deadlines_cover_stalled_reads_and_writes_and_poison_the_client(self):
         script = '''
 from freshctx_openhands import Client
 import sys, time
@@ -104,7 +104,7 @@ finally:
         for size in (0, 2_000_000):
             subprocess.run([sys.executable, '-c', script, str(size)], cwd=Path(__file__).resolve().parent.parent, check=True, timeout=5)
 
-    def test_async_wrapper_keeps_event_loop_responsive(self):
+    def test_OH_9_async_wrapper_keeps_event_loop_responsive(self):
         class SlowBridge:
             def rewrite(self, request):
                 time.sleep(0.15)

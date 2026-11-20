@@ -28,7 +28,7 @@ async function saveAsV1(store) {
   await store.save();
 }
 
-test("new sessions keep colliding eight-character prefixes as distinct unit ids", async (t) => {
+test("SESS-21: new sessions keep colliding eight-character prefixes as distinct unit ids", async (t) => {
   const paths = ["src/file-32021.py", "src/file-49465.py"];
   const root = await workspaceFor(t, {
     [paths[0]]: "VALUE = 1\n",
@@ -47,7 +47,7 @@ test("new sessions keep colliding eight-character prefixes as distinct unit ids"
   assert.match(decodedProjection(plan), /VALUE = 2/u);
 });
 
-test("opening v1 state migrates a provable unit and keeps its recover alias", async (t) => {
+test("SESS-21: opening v1 state migrates a provable unit and keeps its recover alias", async (t) => {
   const source = "VALUE = 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const first = await sessionFor(t, root, "migrate-file");
@@ -62,7 +62,7 @@ test("opening v1 state migrates a provable unit and keeps its recover alias", as
   const migratedId = second.store.state.observations.read.unitId;
   const legacyId = observed.unit_id.slice(0, 8);
   assert.match(migratedId, /^[a-f0-9]{24}$/u);
-  assert.equal(second.store.state.aliases[legacyId].unitId, migratedId);
+  assert.equal(second.store.state.aliases[legacyId]?.unitId, migratedId);
   const recovered = await second.recover({ unitId: legacyId, revision: revisionFor(source) });
   assert.equal(Buffer.from(recovered.content_utf8_base64, "base64").toString("utf8"), source);
   const migratedState = JSON.stringify(second.store.state);
@@ -71,7 +71,7 @@ test("opening v1 state migrates a provable unit and keeps its recover alias", as
   assert.equal(JSON.stringify(third.store.state), migratedState);
 });
 
-test("opening a fingerprinted v1 region preserves its identity and relocation", async (t) => {
+test("SESS-21: opening a fingerprinted v1 region preserves its identity and relocation", async (t) => {
   const before = "HEAD = 0\nVALUE = 1\nTAIL = 2\n";
   const root = await workspaceFor(t, { "region.py": before });
   const first = await sessionFor(t, root, "migrate-region");
@@ -86,12 +86,12 @@ test("opening a fingerprinted v1 region preserves its identity and relocation", 
   await first.store.close();
 
   const second = await sessionFor(t, root, "migrate-region");
-  assert.equal(second.store.state.aliases[observed.unit_id.slice(0, 8)].unitId.length, 24);
+  assert.equal(second.store.state.aliases[observed.unit_id.slice(0, 8)]?.unitId?.length, 24);
   const plan = await second.prepare({ requestId: "current", resultIds: ["read"], budgetBytes: 4096 });
   assert.match(decodedProjection(plan), /VALUE = 1/u);
 });
 
-test("opening an offset-only v1 region omits it and still prepares a valid file", async (t) => {
+test("SESS-21: opening an offset-only v1 region omits it and still prepares a valid file", async (t) => {
   const root = await workspaceFor(t, {
     "legacy.py": "VALUE = 1\n",
     "current.py": "OTHER = 2\n",
@@ -132,7 +132,7 @@ test("opening an offset-only v1 region omits it and still prepares a valid file"
   );
 });
 
-test("opening v1 collision damage quarantines affected observations", async (t) => {
+test("SESS-21: opening v1 collision damage quarantines affected observations", async (t) => {
   const paths = ["src/file-32021.py", "src/file-49465.py"];
   const root = await workspaceFor(t, {
     [paths[0]]: "VALUE = 1\n",

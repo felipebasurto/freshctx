@@ -25,7 +25,7 @@ function run(args, input = "") {
   });
 }
 
-test("CLI doctor loads every vendored Tree-sitter grammar", async () => {
+test("CLI-1: doctor loads every vendored Tree-sitter grammar", async () => {
   const diagnosed = await run(["doctor"]);
   assert.equal(diagnosed.code, 0, diagnosed.stderr);
   assert.deepEqual(JSON.parse(diagnosed.stdout).languages, [
@@ -38,7 +38,7 @@ test("CLI doctor loads every vendored Tree-sitter grammar", async () => {
   ]);
 });
 
-test("CLI initializes, serves JSONL over stdio, and cleans one workspace state", async (t) => {
+test("CLI-2: init, serve, and clean one workspace", async (t) => {
   const root = await workspaceFor(t);
   const initialized = await run(["init", "--root", root]);
   assert.equal(initialized.code, 0);
@@ -62,7 +62,7 @@ test("CLI initializes, serves JSONL over stdio, and cleans one workspace state",
   assert.equal(JSON.parse(cleaned.stdout).cleaned, true);
 });
 
-test("a host observes, prepares, substitutes the marker, and commits over stdio", async (t) => {
+test("CLI-3: a host observes, prepares, substitutes the marker, and commits over stdio", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   assert.equal((await run(["init", "--root", root])).code, 0);

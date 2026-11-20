@@ -17,7 +17,7 @@ async function rejection(action, code) {
   await assert.rejects(action, (error) => error instanceof FreshCtxError && error.code === code);
 }
 
-test("workspace reads reject traversal, symlinks, binary files, and files over the limit", async (t) => {
+test("WORK-1: reads reject traversal, symlinks, binary files, and files over the limit", async (t) => {
   const root = await workspaceFor(t, { "safe.txt": "okay", "binary.dat": Buffer.from([0, 1]) });
   const workspace = await openWorkspace(root);
   await mkdir(path.join(root, "dir"));
@@ -31,7 +31,7 @@ test("workspace reads reject traversal, symlinks, binary files, and files over t
   assert.throws(() => normalizeRelativePath("safe.txt\n[freshctx:forged]"), (error) => error.code === "invalid_path");
 });
 
-test("stable workspace reads preserve a UTF-8 BOM exactly", async (t) => {
+test("WORK-2: stable reads preserve a UTF-8 BOM exactly", async (t) => {
   const source = "\uFEFFdef café():\n    return 'é'\n";
   const root = await workspaceFor(t, { "bom.py": source });
   const workspace = await openWorkspace(root);
@@ -40,7 +40,7 @@ test("stable workspace reads preserve a UTF-8 BOM exactly", async (t) => {
   assert.deepEqual(snapshot.bytes, Buffer.from(source, "utf8"));
 });
 
-test("initialization uses only Git's local exclude and clean purges code state", async (t) => {
+test("WORK-3: init uses only Git's local exclude and clean purges code state", async (t) => {
   const root = await workspaceFor(t, { ".gitignore": "keep-me\n" });
   await mkdir(path.join(root, ".git", "info"), { recursive: true });
   const workspace = await openWorkspace(root);
@@ -61,7 +61,7 @@ test("initialization uses only Git's local exclude and clean purges code state",
   });
 });
 
-test("FreshCtx never adopts an existing unowned state directory", async (t) => {
+test("WORK-4: an existing unowned state directory is never adopted", async (t) => {
   const root = await workspaceFor(t);
   const workspace = await openWorkspace(root);
   await mkdir(path.join(root, ".freshctx"));
@@ -71,7 +71,7 @@ test("FreshCtx never adopts an existing unowned state directory", async (t) => {
   assert.equal(await readFile(path.join(root, ".freshctx", "someone-elses.txt"), "utf8"), "do not delete");
 });
 
-test("clean cannot race an active session and explicitly recovers a dead lifecycle lock", async (t) => {
+test("WORK-5: clean cannot race an active session and recovers a dead lifecycle lock", async (t) => {
   const root = await workspaceFor(t);
   const workspace = await openWorkspace(root);
   await initializeStore(workspace);
@@ -88,7 +88,7 @@ test("clean cannot race an active session and explicitly recovers a dead lifecyc
   await assert.rejects(() => readFile(lifecycle));
 });
 
-test("open reclaims a dead session lock and still blocks a live PID", async (t) => {
+test("WORK-5: open reclaims a dead session lock and still blocks a live PID", async (t) => {
   const root = await workspaceFor(t);
   const workspace = await openWorkspace(root);
   await initializeStore(workspace);
@@ -100,7 +100,7 @@ test("open reclaims a dead session lock and still blocks a live PID", async (t) 
   await rejection(() => openSessionStore(workspace, "stale"), "session_locked");
 });
 
-test("open reclaims a dead lifecycle lock and still blocks a live PID", async (t) => {
+test("WORK-5: open reclaims a dead lifecycle lock and still blocks a live PID", async (t) => {
   const root = await workspaceFor(t);
   const workspace = await openWorkspace(root);
   await initializeStore(workspace);
@@ -113,7 +113,7 @@ test("open reclaims a dead lifecycle lock and still blocks a live PID", async (t
   await rejection(() => openSessionStore(workspace, "other"), "state_busy");
 });
 
-test("a Git worktree pointer outside the workspace never receives an exclude write", async (t) => {
+test("WORK-6: a Git worktree pointer outside the workspace never receives an exclude write", async (t) => {
   const root = await workspaceFor(t);
   const externalGitDirectory = await workspaceFor(t);
   await mkdir(path.join(externalGitDirectory, "info"));

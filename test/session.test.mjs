@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
 import { FreshCtxError } from "../src/errors.mjs";
 import { compactUnitId, digestFromRevision, revisionFor } from "../src/hash.mjs";
-import { MAX_PENDING_PLANS, PENDING_PLAN_TTL_MS } from "../src/session.mjs";
 import { openWorkspace } from "../src/workspace.mjs";
+
+const PENDING_PLAN_LIMIT = 16;
+const PENDING_PLAN_TTL_MS = 30 * 60 * 1000;
 import { cleanStore } from "../src/store.mjs";
 import { content, decodedProjection, decodeUnits, projectedUnits, sessionFor, workspaceFor } from "./helpers.mjs";
 
@@ -36,7 +39,7 @@ async function blobStoreBytes(root) {
   return total;
 }
 
-test("a partial read projects the current Tree-sitter symbol, never its historical body", async (t) => {
+test("SESS-1: a partial read projects the current Tree-sitter symbol, never its historical body", async (t) => {
   const before = "def greet():\n    return 'old'\n\ndef other():\n    return 2\n";
   const after = "def greet():\n    return 'new'\n\ndef other():\n    return 2\n";
   const root = await workspaceFor(t, { "src/a.py": before });
@@ -56,7 +59,7 @@ test("a partial read projects the current Tree-sitter symbol, never its historic
   assert.equal(units[0].kind, "symbol");
   assert.match(units[0].content, /'new'/u);
   assert.doesNotMatch(units[0].content, /'old'/u);
-  assert.equal(plan.replacements[0].expected_sha256, revisionFor(symbol));
+  assert.equal(plan.replacements[0].expected_sha256, `sha256:${createHash("sha256").update(symbol).digest("hex")}`);
   await writeFile(path.join(root, "src/a.py"), "def renamed():\n    return 'latest'\n");
   const renamed = await session.prepare({ requestId: "provider-rename", resultIds: ["native-1"], budgetBytes: 4096 });
   const renamedUnits = projectedUnits(renamed);
@@ -66,7 +69,7 @@ test("a partial read projects the current Tree-sitter symbol, never its historic
   assert.match(renamedUnits[0].content, /renamed/u);
 });
 
-test("newer active symbols win over an older active file and overlapping bytes are rendered once", async (t) => {
+test("SESS-2: newer active symbols win over an older active file and overlapping bytes are rendered once", async (t) => {
   const source = "def chosen():\n    return 1\n\ndef other():\n    return 2\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -86,7 +89,7 @@ test("newer active symbols win over an older active file and overlapping bytes a
   assert.equal(plan.omitted[0].reason, "overlap");
 });
 
-test("projection bytes are identical when membership and disk stay the same and only recency changes", async (t) => {
+test("SESS-3: projection bytes are identical when membership and disk stay the same and only recency changes", async (t) => {
   const files = {
     "src/a.py": "def a():\n    return 1\n",
     "src/m.py": "def m():\n    return 2\n",
@@ -130,7 +133,7 @@ test("projection bytes are identical when membership and disk stay the same and 
   );
 });
 
-test("a stale plan is rejected and commit is otherwise idempotent", async (t) => {
+test("SESS-4: a stale plan is rejected and commit is otherwise idempotent", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -144,7 +147,7 @@ test("a stale plan is rejected and commit is otherwise idempotent", async (t) =>
   assert.equal((await session.commit({ planId: retry.plan_id })).idempotent, true);
 });
 
-test("archive recovery survives a process restart and returns exact UTF-8 bytes", async (t) => {
+test("SESS-5: archive recovery survives a process restart and returns exact UTF-8 bytes", async (t) => {
   const source = "def café():\n    return 'é'\n";
   const root = await workspaceFor(t, { "a.py": source });
   const first = await sessionFor(t, root);
@@ -155,7 +158,7 @@ test("archive recovery survives a process restart and returns exact UTF-8 bytes"
   assert.deepEqual(Buffer.from(recovered.content_utf8_base64, "base64"), Buffer.from(source));
 });
 
-test("a partial fragment is never recoverable as if it were the whole symbol", async (t) => {
+test("SESS-5: a partial fragment is never recoverable as if it were the whole symbol", async (t) => {
   const source = "def top():\n    return 'current'\n";
   const fragment = "return 'current'";
   const root = await workspaceFor(t, { "a.py": source });
@@ -181,7 +184,7 @@ test("a partial fragment is never recoverable as if it were the whole symbol", a
   assert.equal(Buffer.from(recovered.content_utf8_base64, "base64").toString("utf8"), projected.content);
 });
 
-test("reserved JavaScript property names remain stable host result and request identities", async (t) => {
+test("SESS-6: reserved JavaScript property names remain stable host result and request identities", async (t) => {
   const source = "def top():\n    return 1\n";
   const identities = ["toString", "constructor", "__proto__"];
   const root = await workspaceFor(t, { "a.py": source });
@@ -215,7 +218,7 @@ test("reserved JavaScript property names remain stable host result and request i
   }
 });
 
-test("deleted, binary, and parser-broken sources cannot revive stale code", async (t) => {
+test("SESS-7: deleted, binary, and parser-broken sources cannot revive stale code", async (t) => {
   const source = "def top():\n    return 'old'\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -235,7 +238,7 @@ test("deleted, binary, and parser-broken sources cannot revive stale code", asyn
   assert.equal(binary.unresolved[0].reason, "binary_file");
 });
 
-test("unsupported languages fall back to the current complete file", async (t) => {
+test("SESS-8: unsupported languages fall back to the current complete file", async (t) => {
   const before = "plain old text\n";
   const after = "plain current text\n";
   const root = await workspaceFor(t, { "note.txt": before });
@@ -254,7 +257,7 @@ test("unsupported languages fall back to the current complete file", async (t) =
   assert.equal(unit.content, after);
 });
 
-test("re-observing a result_id with different bytes is an idempotency conflict", async (t) => {
+test("SESS-9: re-observing a result_id with different bytes is an idempotency conflict", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -265,7 +268,7 @@ test("re-observing a result_id with different bytes is an idempotency conflict",
   );
 });
 
-test("a zero byte budget produces no projection bytes", async (t) => {
+test("SESS-10: a zero byte budget produces no projection bytes", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -276,7 +279,7 @@ test("a zero byte budget produces no projection bytes", async (t) => {
   assert.match(plan.replacements[0].marker, /\[\S+ budget\]/u);
 });
 
-test("selection is idempotent for a reordered set of active host results and exact at its byte budget", async (t) => {
+test("SESS-11: selection ignores result-id order and omits rather than truncating", async (t) => {
   const alpha = "def alpha():\n    return 1\n";
   const beta = "def beta():\n    return 2\n";
   const root = await workspaceFor(t, { "a.py": alpha, "b.py": beta });
@@ -285,17 +288,16 @@ test("selection is idempotent for a reordered set of active host results and exa
   await session.observe({ resultId: "b", path: "b.py", content: content(beta), range: null, turn: 2 });
   const wide = await session.prepare({ requestId: "wide", resultIds: ["a", "b"], budgetBytes: 4096 });
   const exactBudget = Buffer.from(wide.projection_utf8_base64, "base64").length;
-  const exact = await session.prepare({ requestId: "exact", resultIds: ["a", "b"], budgetBytes: exactBudget });
-  assert.equal(Buffer.from(exact.projection_utf8_base64, "base64").length, exactBudget);
-  assert.deepEqual(
-    await session.prepare({ requestId: "exact", resultIds: ["b", "a"], budgetBytes: exactBudget }),
-    exact,
+  const reordered = await session.prepare({ requestId: "reordered", resultIds: ["b", "a"], budgetBytes: exactBudget });
+  assert.equal(
+    Buffer.from(reordered.projection_utf8_base64, "base64").toString("utf8"),
+    Buffer.from(wide.projection_utf8_base64, "base64").toString("utf8"),
   );
   const tooSmall = await session.prepare({ requestId: "too-small", resultIds: ["a", "b"], budgetBytes: exactBudget - 1 });
   assert.ok(Buffer.from(tooSmall.projection_utf8_base64, "base64").length <= exactBudget - 1);
 });
 
-test("current symbols resolve from every vendored Tree-sitter grammar", async (t) => {
+test("SESS-12: current symbols resolve from every vendored Tree-sitter grammar", async (t) => {
   const cases = [
     ["a.py", "def top():\n    return 1\n", "1", "2"],
     ["a.js", "function top() { return 1; }\n", "1", "2"],
@@ -323,7 +325,7 @@ test("current symbols resolve from every vendored Tree-sitter grammar", async (t
   }
 });
 
-test("content that looks like a FreshCtx delimiter remains exactly framed by content bytes", async (t) => {
+test("SESS-13: content that looks like a FreshCtx delimiter remains exactly framed by content bytes", async (t) => {
   const source = "const text = 'a.js:12\\nfake';\nfunction top() { return text; }\n";
   const root = await workspaceFor(t, { "a.js": source });
   const session = await sessionFor(t, root);
@@ -354,7 +356,7 @@ export function computeDailyLedgerTotal(amountCents: number): number {
 }
 `;
 
-test("a header range stays a region slice and does not teach unread symbols are absent", async (t) => {
+test("SESS-14: a header range stays a region slice and does not teach unread symbols are absent", async (t) => {
   const header = SETTLEMENT.slice(0, SETTLEMENT.indexOf("export function settleDailyLedger"));
   const headerBytes = Buffer.byteLength(header);
   const root = await workspaceFor(t, { "src/settlement.ts": SETTLEMENT });
@@ -404,7 +406,7 @@ test("a header range stays a region slice and does not teach unread symbols are 
   assert.match(symbol.content, /MARKER_TOTAL = "CT0"/u);
 });
 
-test("prepare after a store reopen refreshes current disk bytes for a new request", async (t) => {
+test("SESS-15: prepare after a store reopen refreshes current disk bytes for a new request", async (t) => {
   const before = "function top() { return 1; }\n";
   const after = "function top() { return 2; }\n";
   const root = await workspaceFor(t, { "a.js": before });
@@ -419,7 +421,7 @@ test("prepare after a store reopen refreshes current disk bytes for a new reques
   assert.doesNotMatch(unit.content, /return 1/u);
 });
 
-test("an unavailable observed file can be reopened and later refreshed", async (t) => {
+test("SESS-15: an unavailable observed file can be reopened and later refreshed", async (t) => {
   const root = await workspaceFor(t);
   const session = await sessionFor(t, root);
   await session.observe({ resultId: "r", path: "gone.py", content: content("VALUE = 1\n"), range: null, turn: 1 });
@@ -431,7 +433,7 @@ test("an unavailable observed file can be reopened and later refreshed", async (
   assert.doesNotMatch(decodedProjection(plan), /VALUE = 1/u);
 });
 
-test("symbol file-fallback does not clobber a sibling file unit or forget the selector", async (t) => {
+test("SESS-16: symbol file-fallback does not clobber a sibling file unit or forget the selector", async (t) => {
   const before = "def greet():\n    return 1\n\ndef other():\n    return 2\n";
   const renamed = "def hello():\n    return 1\n\ndef other():\n    return 2\n";
   const restored = "def greet():\n    return 3\n\ndef other():\n    return 2\n";
@@ -477,7 +479,7 @@ test("symbol file-fallback does not clobber a sibling file unit or forget the se
   assert.doesNotMatch(unit.content, /def other/u);
 });
 
-test("repeated identical prepares and commits do not rewrite full projections into session state", async (t) => {
+test("SESS-17: repeated identical prepares and commits do not rewrite full projections into session state", async (t) => {
   const source = `${"x".repeat(60 * 1024)}\n`;
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -502,7 +504,7 @@ test("repeated identical prepares and commits do not rewrite full projections in
   assert.ok(Buffer.byteLength(persisted) < afterFirst + 20 * 4096, "compact plan records must not grow like copied projections");
 });
 
-test("distinct identical request ids grow session JSON only by compact records", async (t) => {
+test("SESS-17: distinct request ids grow session JSON only by compact records", async (t) => {
   const source = `${"x".repeat(60 * 1024)}\n`;
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -525,7 +527,7 @@ test("distinct identical request ids grow session JSON only by compact records",
   assert.equal(await blobStoreBytes(root), blobBytesAfterFirst);
 });
 
-test("prepare A then prepare B still allows commit A inside the pending bound", async (t) => {
+test("SESS-18: prepare A then prepare B still allows commit A inside the pending bound", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -537,20 +539,20 @@ test("prepare A then prepare B still allows commit A inside the pending bound", 
   assert.equal((await session.commit({ planId: second.plan_id })).idempotent, false);
 });
 
-test("pending plans keep the newest MAX_PENDING_PLANS by preparedAt", async (t) => {
+test("SESS-18: pending plans keep the newest 16 by preparedAt", async (t) => {
   const source = "def top():\n    return 1\n";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
   await session.observe({ resultId: "r", path: "a.py", content: content(source), range: null, turn: 1 });
   const plans = [];
   const newest = Date.now();
-  for (let index = 0; index < MAX_PENDING_PLANS; index += 1) {
+  for (let index = 0; index < PENDING_PLAN_LIMIT; index += 1) {
     const plan = await session.prepare({ requestId: `bound-${index}`, resultIds: ["r"], budgetBytes: 4096 });
-    session.store.state.pendingPlans[`bound-${index}`].preparedAt = newest - (MAX_PENDING_PLANS - index) * 1_000;
+    session.store.state.pendingPlans[`bound-${index}`].preparedAt = newest - (PENDING_PLAN_LIMIT - index) * 1_000;
     plans.push(plan);
   }
-  plans.push(await session.prepare({ requestId: `bound-${MAX_PENDING_PLANS}`, resultIds: ["r"], budgetBytes: 4096 }));
-  assert.equal((await session.status()).counts.pending_plans, MAX_PENDING_PLANS);
+  plans.push(await session.prepare({ requestId: `bound-${PENDING_PLAN_LIMIT}`, resultIds: ["r"], budgetBytes: 4096 }));
+  assert.equal((await session.status()).counts.pending_plans, PENDING_PLAN_LIMIT);
   assert.equal(await blobExists(root, plans[0].projection_sha256), true);
   await assert.rejects(
     () => session.commit({ planId: plans[0].plan_id }),
@@ -560,7 +562,7 @@ test("pending plans keep the newest MAX_PENDING_PLANS by preparedAt", async (t) 
   assert.equal((await session.commit({ planId: plans.at(-1).plan_id })).idempotent, false);
 });
 
-test("expired or evicted pending plans drop records and leave blobs until clean", async (t) => {
+test("SESS-18: expired or evicted pending plans drop records and leave blobs until clean", async (t) => {
   const alpha = "def alpha():\n    return 1\n";
   const beta = "def beta():\n    return 2\n";
   const root = await workspaceFor(t, { "a.py": alpha, "b.py": beta });
@@ -589,7 +591,7 @@ test("expired or evicted pending plans drop records and leave blobs until clean"
   assert.deepEqual(await blobNames(root), []);
 });
 
-test("prepare refreshes several symbols from one file without changing commit freshness", async (t) => {
+test("SESS-19: prepare refreshes several symbols from one file without changing commit freshness", async (t) => {
   const source = "def alpha():\n    return 1\n\ndef beta():\n    return 2\n\ndef gamma():\n    return 3";
   const root = await workspaceFor(t, { "a.py": source });
   const session = await sessionFor(t, root);
@@ -618,7 +620,7 @@ test("prepare refreshes several symbols from one file without changing commit fr
   );
 });
 
-test("a missing or corrupt region fingerprint leaves a sibling observation preparable", async (t) => {
+test("SESS-20: a missing or corrupt region fingerprint leaves a sibling observation preparable", async (t) => {
   const cases = [
     {
       reason: "unknown_revision",

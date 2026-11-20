@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPairedAudit } from '../demo.mjs';
 
-test('paired with vs without FreshCtx: current projection vs stale tool body', async () => {
+test('OH-8: paired with vs without FreshCtx: current projection vs stale tool body', async () => {
   const outcomes = await runPairedAudit();
   assert.deepEqual(outcomes.withoutFreshCtx, {
     stale_present: true,
@@ -22,7 +22,7 @@ test('paired with vs without FreshCtx: current projection vs stale tool body', a
   assert.equal(outcomes.compose_order, 'condense_then_freshctx');
 });
 
-test('paired condensation: forgotten reads stay stale until a new exact read', async () => {
+test('OH-6: paired condensation: forgotten reads stay stale until a new exact read', async () => {
   const outcomes = await runPairedAudit({ condense: true });
   assert.equal(outcomes.withoutFreshCtx.stale_present, true);
   assert.equal(outcomes.withoutFreshCtx.current_present, false);
@@ -32,7 +32,7 @@ test('paired condensation: forgotten reads stay stale until a new exact read', a
   assert.equal(outcomes.withFreshCtx.reread.current_present, true);
 });
 
-test('without arm is a pure pass-through even after the file changes', async t => {
+test('OH-7: without arm is a pure pass-through even after the file changes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'freshctx-openhands-disabled-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'price.py'), 'RATE = 10\n');
