@@ -41,32 +41,60 @@ Not in that 24, but fixed inside tests that stayed:
 - A few protocol asserts read `.error.code` and threw `TypeError` when the error was missing. They use `error?.code`, so a missing error is an assertion failure.
 - The JSONL hang helper rejected with `Error`. It now rejects with `AssertionError`.
 
-## Three deleted pieces
+## Four deleted tests
 
-The colon-path test never called production. It only parsed a string with the test helper `decodeUnits`. A broken encoder stayed green. `PROJ-2` now renders `foo:bar.py` through `renderUnit` and decodes that.
+Each one is the whole test as it was. None of them needs the rest of the repo to see the problem.
+
+### 1. It only tested the test
+
+It built a string and parsed that string with `decodeUnits`, a function that lives in the test file. The program that writes frames was never called.
+
+It could not fail because a bug in the program does not run here. The string is written by the test, and the test is the thing that reads it.
 
 ```javascript
 test("paths that contain colons stay file units unless the last label is symbol or region", () => {
   const content = "ok\n";
   const [decoded] = decodeUnits(`foo:bar.py:${Buffer.byteLength(content)}bytes\n${content}`);
   assert.equal(decoded.path, "foo:bar.py");
+  assert.equal(decoded.kind, "file");
+  assert.equal(decoded.content, content);
 });
 ```
 
-The projection compared its output to the helper that produced it:
+### 2. The expected text was produced by the function under test
+
+`buildProjection` renders each chosen piece by calling `renderUnit`. The test then called `renderUnit` again and checked that the two strings matched.
+
+That line could not fail. If `renderUnit` prints the wrong text, both sides print the same wrong text.
 
 ```javascript
-assert.equal(projection.text, renderUnit(second) + renderUnit(first));
-assert.equal(projection.text, renderUnit(small));
+test("a recent oversized file does not overlap-drop a smaller unit that fits the budget", () => {
+  const smallContent = "def top():\n    return 1\n";
+  const small = unit({ id: "symbol", path: "a.py", kind: "symbol", content: smallContent, observedAt: 1 });
+  const large = unit({ id: "file", path: "a.py", kind: "file", content: `${smallContent}\n${"x".repeat(400)}`, observedAt: 2 });
+  const projection = buildProjection([large, small], Buffer.byteLength(renderUnit(small)));
+  assert.equal(projection.text, renderUnit(small));
+  assert.deepEqual(projection.selected.map((item) => item.id), ["symbol"]);
+  assert.deepEqual(projection.omitted, [{ unitId: "file", reason: "budget" }]);
+});
 ```
 
-The private relocator pinned the arithmetic of the fixture. `9` is the length of `"# prefix\n"`.
+The other two of this shape were the same equality, `projection.text === renderUnit(...)`, on the recency test and on the UTF-8 budget test. Those checks were removed. The parts that name a path or an omitted unit stayed, inside `PROJ-3`.
+
+### 3. The expected number was the length of the string in the test
+
+The file is `"# prefix\nRATE = 10\n"`. `"# prefix\n"` is 9 bytes, and 9 plus the 9 bytes of `"RATE = 10"` is 18. The test asked a private helper where the phrase went, and required those two numbers.
+
+It could not catch a bug a caller would see. Any search that finds `RATE = 10` in that string lands on byte 9. The check that the caller still receives the text `RATE = 10`, and not the old slice, was already another test.
 
 ```javascript
 test("relocateRegion never returns stale absolute offsets for shifted bytes", () => {
+  const snapshotBytes = Buffer.from("# prefix\nRATE = 10\n", "utf8");
   const outcome = relocateRegion({
-    snapshotBytes: Buffer.from("# prefix\nRATE = 10\n", "utf8"),
+    snapshotBytes,
+    parsedOk: true,
     referentBytes: Buffer.from("RATE = 10"),
+    suffixAnchor: Buffer.from("\n").toString("base64"),
     prevStart: 0,
     prevEnd: 9,
     previousOccurrences: 1,
@@ -74,6 +102,111 @@ test("relocateRegion never returns stale absolute offsets for shifted bytes", ()
   assert.deepEqual(outcome, { status: "relocated", startByte: 9, endByte: 18 });
 });
 ```
+
+### 4. The same two lines, copied into a second package
+
+OpenHands repeated the Pi test that points `freshctx/client` at a child which never answers. Same class, same script, same two asserts.
+
+It could not fail for a reason of its own. A client that stops timing out fails the Pi copy and this copy together. The Pi copy stayed, named `PROTO-8`.
+
+```javascript
+test("dead or stalled child rejects promptly and remains closed", async (t) => {
+  const client = new Client({ args: ["-e", "setInterval(() => {}, 1000)"], timeoutMs: 50 });
+  t.after(() => client.close());
+  await assert.rejects(client.request("status"), /timed out/);
+  await assert.rejects(client.request("status"), /timed out/);
+});
+```
+
+## Nineteen relocation tests became one table
+
+Twenty tests did the same three steps: show a program a short span, edit the file, and check that the span came back as the current text, or not at all. Nineteen of those declarations are gone. The cases are rows of `MOVE-1`.
+
+Before, each edit was its own test. These four are the pattern. The other sixteen were the same shape with a different string:
+
+```javascript
+test("prepend comment relocates the region instead of slicing stale offsets", async (t) => {
+  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
+  const { plan, unit, status } = await prepareOne(session, root, "# prefix\nRATE = 10\n");
+  assert.equal(status, "relocated");
+  assert.equal(unit.content, "RATE = 10");
+  await session.commit({ planId: plan.plan_id });
+});
+
+test("prepend 100 lines relocates", async (t) => {
+  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
+  const prefix = Array.from({ length: 100 }, (_, i) => `# line ${i}`).join("\n");
+  const { unit, status } = await prepareOne(session, root, `${prefix}\nRATE = 10\n`);
+  assert.equal(status, "relocated");
+  assert.equal(unit.content, "RATE = 10");
+});
+
+test("insert immediately before the region relocates", async (t) => {
+  const { root, session } = await observeRegion(t, "A = 1\nRATE = 10\nB = 2\n", "RATE = 10");
+  const { plan, unit, status } = await prepareOne(session, root, "A = 1\nNEW = 0\nRATE = 10\nB = 2\n");
+  assert.equal(status, "relocated");
+  assert.equal(unit.content, "RATE = 10");
+  await session.commit({ planId: plan.plan_id });
+});
+
+test("in-place content edit refreshes as updated", async (t) => {
+  const { root, session } = await observeRegion(t, "RATE = 10\n", "RATE = 10");
+  const { plan, unit, status } = await prepareOne(session, root, "RATE = 12\n");
+  assert.equal(status, "updated");
+  assert.equal(unit.content, "RATE = 12");
+  await session.commit({ planId: plan.plan_id });
+});
+```
+
+After, one test walks this table. `observeRegion` and `prepareOne` are unchanged. A row with `omitted` expects no projection. Any other row expects `content`, and `status` or `kind` when the row sets them.
+
+```javascript
+const rows = [
+  { name: "prepend comment", before: "RATE = 10\n", shown: "RATE = 10", after: "# prefix\nRATE = 10\n", status: "relocated", content: "RATE = 10", commit: true },
+  { name: "prepend 100 lines", before: "RATE = 10\n", shown: "RATE = 10", after: `${Array.from({ length: 100 }, (_, index) => `# line ${index}`).join("\n")}\nRATE = 10\n`, status: "relocated", content: "RATE = 10" },
+  { name: "insert immediately before", before: "A = 1\nRATE = 10\nB = 2\n", shown: "RATE = 10", after: "A = 1\nNEW = 0\nRATE = 10\nB = 2\n", status: "relocated", content: "RATE = 10", commit: true },
+  { name: "delete immediately before", before: "A = 1\nRATE = 10\n", shown: "RATE = 10", after: "RATE = 10\n", status: "relocated", content: "RATE = 10" },
+  { name: "insert immediately after", before: "RATE = 10\n", shown: "RATE = 10", after: "RATE = 10\nAFTER = 1\n", status: "stable", content: "RATE = 10" },
+  { name: "delete immediately after", before: "RATE = 10\nB = 2\n", shown: "RATE = 10", after: "RATE = 10\n", status: "stable", content: "RATE = 10" },
+  { name: "in-place edit", before: "RATE = 10\n", shown: "RATE = 10", after: "RATE = 12\n", status: "updated", content: "RATE = 12", commit: true },
+  { name: "insert inside the span", before: "RATE = 1\nBASE = 10\nTOTAL = 11\n", shown: "BASE = 10\nTOTAL = 11", after: "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n", status: "updated", content: "BASE = 10\nFEE = 1\nTOTAL = 12" },
+  { name: "delete inside the span", before: "RATE = 1\nBASE = 10\nFEE = 1\nTOTAL = 12\n", shown: "BASE = 10\nFEE = 1\nTOTAL = 12", after: "RATE = 1\nBASE = 10\nTOTAL = 12\n", status: "updated", content: "BASE = 10\nTOTAL = 12" },
+  { name: "move within the parent", before: "HEAD = 0\nTAIL = 9\nVALUE = 2\nFOOT = 1\n", shown: "VALUE = 2", after: "HEAD = 0\nVALUE = 2\nTAIL = 9\nFOOT = 1\n", status: "relocated", content: "VALUE = 2" },
+  { name: "read inside a function follows the symbol", before: "def price():\n    return 10\n\ndef other():\n    return 1\n", shown: "    return 10", after: "def other():\n    return 1\n\ndef price():\n    return 10\n", kind: "symbol", content: "def price():\n    return 10", commit: true },
+  { name: "formatter whitespace", before: "RATE   =   10\n", shown: "RATE   =   10", after: "RATE = 10\n", status: "updated", content: "RATE = 10" },
+  { name: "duplicated referent stays at the previous offset", before: "RATE = 10\n", shown: "RATE = 10", after: "RATE = 10\nRATE = 10\n", status: "stable", content: "RATE = 10", range: { startByte: 0, endByte: 9 } },
+  { name: "duplicate anchor updates the edited span", before: "HEAD = 0\nVALUE = 1\nMID = 0\nVALUE = 1\nTAIL = 9\n", shown: "VALUE = 1", after: "HEAD = 0\nVALUE = 9\nMID = 0\nVALUE = 1\nTAIL = 9\n", status: "updated", content: "VALUE = 9", selected: 1 },
+  { name: "both anchored copies changed", before: "HEAD = 0\nSEC_A = 1\nVALUE = 1\nEND = 1\nSEC_A = 2\nVALUE = 1\nEND = 2\nTAIL = 9\n", shown: "VALUE = 1", after: "HEAD = 0\nSEC_A = 1\nVALUE = 9\nEND = 1\nSEC_A = 2\nVALUE = 2\nEND = 2\nTAIL = 9\n", omitted: "referent_missing" },
+  { name: "deleted referent", before: "RATE = 10\nOTHER = 1\n", shown: "RATE = 10", after: "OTHER = 1\n", omitted: "referent_missing" },
+  { name: "referent replaced by unrelated code", before: "RATE = 10\n", shown: "RATE = 10", after: "UNRELATED = 'xyz'\n", omitted: "referent_missing" },
+  { name: "rewrite keeps the surviving fragment", before: "KEEP = 1\nRATE = 10\n", shown: "KEEP = 1", after: "HEADER = 0\nKEEP = 1\nFOOTER = 2\n", status: "relocated", content: "KEEP = 1" },
+  { name: "renaming the enclosing function falls back to the file", before: "def price():\n    rate = 10\n    return rate\n", shown: "    rate = 10", after: "def cost():\n    rate = 10\n    return rate\n", status: "updated", kind: "file", content: "def cost():\n    rate = 10\n    return rate\n" },
+  { name: "wrapping in a class", before: "RATE = 10\n", shown: "RATE = 10", after: "class Config:\n    RATE = 10\n", status: "relocated", content: "RATE = 10" },
+  { name: "an edit elsewhere in a large file", before: `${Array.from({ length: 200 }, (_, index) => `line${index} = ${index}`).join("\n")}\nRATE = 10\n`, shown: "RATE = 10", after: `${Array.from({ length: 200 }, (_, index) => `line${index} = ${index}`).join("\n")}\nRATE = 10\n`.replace("line100 = 100", "line100 = 999"), status: "stable", content: "RATE = 10" },
+];
+
+test("MOVE-1: region edits relocate, refresh, or omit the referent", async (t) => {
+  for (const row of rows) {
+    const { root, session } = await observeRegion(t, row.before, row.shown);
+    if (row.omitted) {
+      const { plan } = await prepareOne(session, root, row.after);
+      assert.deepEqual(plan.selected, [], row.name);
+      assert.equal(decodedProjection(plan), "", row.name);
+      assert.deepEqual(plan.unresolved.map((entry) => entry.reason), [row.omitted], row.name);
+      continue;
+    }
+    const { plan, unit, status } = await prepareOne(session, root, row.after);
+    if (row.status) assert.equal(status, row.status, row.name);
+    if (row.kind) assert.equal(unit.kind, row.kind, row.name);
+    assert.equal(unit.content, row.content, row.name);
+    if (row.selected) assert.equal(plan.selected.length, row.selected, row.name);
+    if (row.range) assert.deepEqual(plan.unit_states[plan.selected[0]].currentRange, row.range, row.name);
+    if (row.commit) await session.commit({ planId: plan.plan_id });
+  }
+});
+```
+
+The count is 20 tests folded into 1, which is 19 declarations removed. File granularity, the ambiguous helper case, and the two-offset identity test stayed as their own tests.
 
 ## Bugs
 
@@ -111,6 +244,6 @@ One exception in the shape of the failure, not in the result: `test_OH_9_deadlin
 
 - No production edits, including test-only exports. `MAX_PENDING_PLANS` and `PENDING_PLAN_TTL_MS` are still exported. The tests no longer import them. Removing the exports would be a production change and was left alone.
 - No pull request. `main` was not checked out and was not updated.
-- The branch was not pushed.
+- `testectomy-pass` is pushed to `origin`. It does not update `main`.
 - Subagents were not used. The suite is 12 test files; one pass could read them.
 - `npx skills add felipebasurto/testectomy -g` copied the skill to `~/.agents/skills/testectomy`. The same command reported that PromptScript does not support a global install. The pass followed `skills/testectomy/SKILL.md`.
