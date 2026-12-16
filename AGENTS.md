@@ -23,3 +23,7 @@ require `npm ci --prefix bridges/pi`, `npm run check --prefix bridges/pi`, and
 `npm ci --prefix bridges/openhands`, `npm run check --prefix bridges/openhands`,
 and `npm test --prefix bridges/openhands`. HTTP fixture tests need loopback
 access, not provider credentials. Leave pre-existing untracked bench logs alone.
+
+## Verification
+
+Exercise a changed host through its own bridge and replay the same input against the sidecar. Check that a missing source cannot return stale content and that the packed root still excludes host dependencies.
